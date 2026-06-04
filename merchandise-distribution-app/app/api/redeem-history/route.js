@@ -6,7 +6,7 @@ export async function GET(request) {
       `SELECT 
         id,
         nik,
-        employee_name,
+        name AS employee_name,
         departemen,
         prize_name,
         rfid_code,

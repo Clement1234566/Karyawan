@@ -1,0 +1,6 @@
+merchandise-distribution-app/node_modules/
+merchandise-distribution-app/.next/
+merchandise-distribution-app/.env.local
+merchandise-distribution-app/.env.*.local
+merchandise-distribution-app/next-dev.*.log
+merchandise-distribution-app/tsconfig.tsbuildinfo

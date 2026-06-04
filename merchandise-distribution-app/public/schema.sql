@@ -18,6 +18,24 @@ CREATE TABLE employees (
 );
 
 -- =====================================
+-- EMPLOYEE ID CARD PAIRINGS
+-- =====================================
+
+CREATE TABLE employee_id_cards (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    nik VARCHAR(20) NOT NULL UNIQUE,
+    rfid_code VARCHAR(255) NOT NULL UNIQUE,
+    status ENUM('active', 'inactive', 'lost', 'replaced') NOT NULL DEFAULT 'active',
+    paired_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_employee_id_cards_nik (nik),
+    CONSTRAINT fk_employee_id_cards_nik
+        FOREIGN KEY (nik) REFERENCES employees(nik)
+        ON UPDATE CASCADE
+        ON DELETE CASCADE
+);
+
+-- =====================================
 -- PRIZES
 -- =====================================
 

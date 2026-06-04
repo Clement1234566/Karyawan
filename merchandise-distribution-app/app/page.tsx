@@ -11,20 +11,56 @@ interface RedeemResult {
   redeemed_at: string;
 }
 
+interface RedeemHistoryEntry {
+  nik: string;
+  employee_name: string | null;
+  departemen: string;
+  prize_name: string;
+  rfid_code: string | null;
+  redeemed_at: string;
+}
+
 const REVEAL_DELAY_MS = 1300;
 const SURPRISE_CLOSE_DELAY_MS = 260;
+const CSV_DELIMITER = ';';
+
+const formatJakartaDateTime = (value: string | Date) => {
+  const date = value instanceof Date ? value : new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+
+  return new Intl.DateTimeFormat('id-ID', {
+    dateStyle: 'medium',
+    timeStyle: 'medium',
+    timeZone: 'Asia/Jakarta',
+  }).format(date);
+};
+
+const escapeCsvCell = (value: unknown) => {
+  const cell = value === null || value === undefined ? '' : String(value);
+  return `"${cell.replace(/"/g, '""')}"`;
+};
+
+const buildCsvLine = (cells: unknown[]) => {
+  return cells.map(escapeCsvCell).join(CSV_DELIMITER);
+};
 
 export default function Page() {
   const { toast } = useToast();
   const [nik, setNik] = useState('');
-  const [prizeRfid, setPrizeRfid] = useState('');
+  const [idCardCode, setIdCardCode] = useState('');
+  const [idCardMessage, setIdCardMessage] = useState('');
+  const [isLookingUpCard, setIsLookingUpCard] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [showReveal, setShowReveal] = useState(false);
   const [result, setResult] = useState<RedeemResult | null>(null);
   const [showSurprise, setShowSurprise] = useState(false);
   const nikInputRef = useRef<HTMLInputElement>(null);
-  const prizeRfidRef = useRef<HTMLInputElement>(null);
+  const idCardRef = useRef<HTMLInputElement>(null);
+  const idCardLookupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
 
   // Audio context initialization
@@ -33,10 +69,11 @@ export default function Page() {
       if (!audioContextRef.current) {
         const AudioContextClass = (window as any).AudioContext || (window as any).webkitAudioContext;
         if (AudioContextClass) {
-          audioContextRef.current = new AudioContextClass();
-          if (audioContextRef.current.state === 'suspended') {
+          const audioContext = new AudioContextClass();
+          audioContextRef.current = audioContext;
+          if (audioContext.state === 'suspended') {
             try {
-              await audioContextRef.current.resume();
+              await audioContext.resume();
             } catch (e) {
               console.log('[v0] Audio context resume failed:', e);
             }
@@ -49,8 +86,82 @@ export default function Page() {
     return () => window.removeEventListener('click', handleUserInteraction);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (idCardLookupTimerRef.current) {
+        clearTimeout(idCardLookupTimerRef.current);
+      }
+    };
+  }, []);
+
   const normalizeNik = (rawNik: string) => {
     return rawNik.replace(/\D/g, '');
+  };
+
+  const normalizeIdCard = (rawIdCard: string) => {
+    return rawIdCard.trim();
+  };
+
+  const lookupIdCard = async (rawIdCard: string) => {
+    const normalizedIdCard = normalizeIdCard(rawIdCard);
+
+    if (!normalizedIdCard) {
+      setIdCardMessage('');
+      return;
+    }
+
+    setIsLookingUpCard(true);
+
+    try {
+      const res = await fetch('/api/id-card/lookup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id_card_code: normalizedIdCard }),
+      });
+      const data = await res.json();
+
+      if (data.success) {
+        setNik(data.data.nik);
+        setIdCardMessage(`ID card terpairing: ${data.data.nik} - ${data.data.nama}`);
+
+        if (data.data.already_redeemed) {
+          setErrorMessage('NIK dari ID card ini sudah pernah redeem.');
+        } else {
+          setErrorMessage('');
+        }
+        return;
+      }
+
+      if (res.status === 404) {
+        setIdCardMessage('ID card belum dipairing. Isi NIK lalu Submit untuk menyimpan pairing.');
+        return;
+      }
+
+      setIdCardMessage('');
+      setErrorMessage(data.message || 'Gagal membaca ID card.');
+    } catch (error) {
+      console.error('[v0] ID card lookup error:', error);
+      setIdCardMessage('');
+      setErrorMessage('Gagal membaca pairing ID card.');
+    } finally {
+      setIsLookingUpCard(false);
+    }
+  };
+
+  const handleIdCardChange = (value: string) => {
+    const cleanValue = value.trim();
+    setIdCardCode(cleanValue);
+    setIdCardMessage('');
+
+    if (idCardLookupTimerRef.current) {
+      clearTimeout(idCardLookupTimerRef.current);
+    }
+
+    if (cleanValue.length >= 4) {
+      idCardLookupTimerRef.current = setTimeout(() => {
+        lookupIdCard(cleanValue);
+      }, 250);
+    }
   };
 
   const playRevealSound = () => {
@@ -112,6 +223,7 @@ export default function Page() {
     setErrorMessage('');
 
     const normalizedNik = normalizeNik(nik.trim());
+    const normalizedIdCard = normalizeIdCard(idCardCode);
 
     if (!/^\d{6,20}$/.test(normalizedNik)) {
       setErrorMessage('NIK harus berupa angka 6-20 digit.');
@@ -149,7 +261,7 @@ export default function Page() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
           nik: normalizedNik,
-          prize_rfid: prizeRfid || undefined 
+          id_card_code: normalizedIdCard || undefined
         }),
       });
 
@@ -171,6 +283,10 @@ export default function Page() {
         title: 'Berhasil!',
         description: `${redeemData.data.nama} mendapatkan ${redeemData.data.prize_name}`,
       });
+
+      if (normalizedIdCard) {
+        setIdCardMessage('Pairing ID card tersimpan.');
+      }
     } catch (error) {
       console.error('[v0] Submit error:', error);
       setErrorMessage('Terjadi kesalahan, silakan coba lagi.');
@@ -190,27 +306,52 @@ export default function Page() {
         return;
       }
 
-      // Create CSV content
-      const headers = ['NIK', 'Nama Karyawan', 'Departemen', 'Merchandise', 'Waktu Redeem'];
-      const rows = data.data.map((entry: any) => [
+      const exportedAt = new Date();
+      const headers = [
+        'No',
+        'NIK',
+        'Nama Karyawan',
+        'Departemen',
+        'Merchandise',
+        'ID Card',
+        'Waktu Redeem (WIB)',
+      ];
+      const rows = data.data.map((entry: RedeemHistoryEntry, index: number) => [
+        index + 1,
         entry.nik,
-        entry.employee_name,
+        entry.employee_name || '-',
         entry.departemen,
         entry.prize_name,
-        new Date(entry.redeemed_at).toLocaleString('id-ID'),
+        entry.rfid_code || '-',
+        formatJakartaDateTime(entry.redeemed_at),
       ]);
 
       const csvContent = [
-        headers.join(','),
-        ...rows.map((row: string[]) => row.map((cell) => `"${cell}"`).join(',')),
-      ].join('\n');
+        'sep=;',
+        buildCsvLine(['Laporan History Redeem Merchandise']),
+        buildCsvLine(['Tanggal Export', `${formatJakartaDateTime(exportedAt)} WIB`]),
+        '',
+        buildCsvLine(headers),
+        ...rows.map(buildCsvLine),
+      ].join('\r\n');
 
-      // Download CSV
-      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const filenameTimestamp = new Intl.DateTimeFormat('sv-SE', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+        timeZone: 'Asia/Jakarta',
+      })
+        .format(exportedAt)
+        .replace(/\D/g, '');
+      const blob = new Blob([`\uFEFF${csvContent}`], { type: 'text/csv;charset=utf-8;' });
       const link = document.createElement('a');
       const url = URL.createObjectURL(blob);
       link.href = url;
-      link.download = `history-merchandise-${new Date().toISOString().slice(0, 10)}.csv`;
+      link.download = `history-redeem-merchandise-${filenameTimestamp}.csv`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -254,29 +395,25 @@ export default function Page() {
               />
             </div>
             <div className="form-group">
-              <label htmlFor="prizeRfidInput" className="input-label">
-                RFID
+              <label htmlFor="idCardInput" className="input-label">
+                ID Card
               </label>
               <input
-  ref={prizeRfidRef}
-  id="prizeRfidInput"
-  type="text"
-  value={prizeRfid}
-  onChange={(e) => {
-    const cleanValue = e.target.value.replace(/^0+/, '');
-    setPrizeRfid(cleanValue);
-
-    // auto submit setelah scan
-    if (cleanValue.length >= 6 && nik.trim() !== '') {
-      setTimeout(() => {
-        document.getElementById('submitBtn')?.click();
-      }, 100);
-    }
-  }}
-  placeholder="Scan RFID..."
-/>
+                ref={idCardRef}
+                id="idCardInput"
+                type="text"
+                value={idCardCode}
+                onChange={(e) => handleIdCardChange(e.target.value)}
+                onBlur={() => lookupIdCard(idCardCode)}
+                placeholder="Scan ID card..."
+              />
             </div>
           </div>
+          {idCardMessage && (
+            <p className="helper-message" role="status">
+              {isLookingUpCard ? 'Membaca ID card...' : idCardMessage}
+            </p>
+          )}
           <div className="input-row">
             <button type="submit" id="submitBtn" disabled={isSubmitting}>
               {isSubmitting ? 'Mengundi...' : 'Submit'}
@@ -347,9 +484,10 @@ export default function Page() {
               onClick={() => {
                 setShowSurprise(false);
                 setNik('');
-                setPrizeRfid('');
+                setIdCardCode('');
+                setIdCardMessage('');
                 setResult(null);
-                nikInputRef.current?.focus();
+                idCardRef.current?.focus();
               }}
             >
               Tutup
@@ -548,6 +686,13 @@ export default function Page() {
           min-height: 20px;
           color: #fb7185;
           font-size: 13px;
+        }
+
+        .helper-message {
+          margin: -6px 0 0;
+          color: #6b1f2a;
+          font-size: 13px;
+          line-height: 1.45;
         }
 
         .reveal {

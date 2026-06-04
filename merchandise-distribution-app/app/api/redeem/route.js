@@ -1,16 +1,21 @@
 import { getConnection } from '@/lib/db';
 
+const normalizeNik = (value) => String(value || '').replace(/\D/g, '');
+const normalizeIdCard = (value) => String(value || '').trim();
+
 export async function POST(request) {
   const connection = await getConnection();
 
   try {
-    const { nik, prize_rfid } = await request.json();
+    const { nik, id_card_code, prize_rfid } = await request.json();
+    const normalizedNik = normalizeNik(nik);
+    const normalizedIdCard = normalizeIdCard(id_card_code || prize_rfid);
 
-    if (!nik) {
+    if (!/^\d{6,20}$/.test(normalizedNik)) {
       return Response.json(
         {
           success: false,
-          message: 'NIK harus diisi',
+          message: 'NIK harus berupa angka 6-20 digit',
         },
         { status: 400 }
       );
@@ -26,7 +31,7 @@ export async function POST(request) {
         FROM employees
         WHERE nik = ?
         `,
-        [nik]
+        [normalizedNik]
       );
 
       if (employees.length === 0) {
@@ -50,7 +55,7 @@ export async function POST(request) {
         FROM redeem_history
         WHERE nik = ?
         `,
-        [nik]
+        [normalizedNik]
       );
 
       if (history.length > 0) {
@@ -89,22 +94,62 @@ export async function POST(request) {
 
       const prize = prizes[0];
 
+      if (normalizedIdCard) {
+        const [cardOwners] = await connection.execute(
+          'SELECT nik FROM employee_id_cards WHERE rfid_code = ? AND status = ? LIMIT 1',
+          [normalizedIdCard, 'active']
+        );
+
+        if (cardOwners.length > 0 && cardOwners[0].nik !== employee.nik) {
+          await connection.rollback();
+
+          return Response.json(
+            {
+              success: false,
+              message: `ID card sudah dipairing dengan NIK ${cardOwners[0].nik}`,
+            },
+            { status: 409 }
+          );
+        }
+
+        const [existingPairings] = await connection.execute(
+          'SELECT id, rfid_code FROM employee_id_cards WHERE nik = ? LIMIT 1',
+          [employee.nik]
+        );
+
+        if (existingPairings.length > 0) {
+          if (existingPairings[0].rfid_code !== normalizedIdCard) {
+            await connection.execute(
+              'UPDATE employee_id_cards SET rfid_code = ?, status = ? WHERE id = ?',
+              [normalizedIdCard, 'active', existingPairings[0].id]
+            );
+          }
+        } else {
+          await connection.execute(
+            'INSERT INTO employee_id_cards (nik, rfid_code, status) VALUES (?, ?, ?)',
+            [employee.nik, normalizedIdCard, 'active']
+          );
+        }
+      }
+
       // Simpan history
       await connection.execute(
         `
         INSERT INTO redeem_history
         (
           nik,
+          name,
           departemen,
           rfid_code,
           prize_name
         )
-        VALUES (?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?)
         `,
         [
           employee.nik,
+          employee.nama,
           employee.departemen,
-          prize_rfid || null,
+          normalizedIdCard || null,
           prize.name,
         ]
       );
@@ -128,7 +173,7 @@ export async function POST(request) {
           nama: employee.nama,
           departemen: employee.departemen,
           prize_name: prize.name,
-          rfid_code: prize_rfid || null,
+          rfid_code: normalizedIdCard || null,
           redeemed_at: new Date().toISOString(),
         },
       });

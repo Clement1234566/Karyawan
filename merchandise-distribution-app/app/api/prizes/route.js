@@ -2,7 +2,7 @@ import { query } from '@/lib/db';
 
 export async function GET(request) {
   try {
-    const prizes = await query('SELECT id, name, description FROM prizes ORDER BY id');
+    const prizes = await query('SELECT id, name, qty, NULL AS description FROM prizes ORDER BY id');
     
     return Response.json({
       success: true,
